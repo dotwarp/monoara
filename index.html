@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>カスタム・インターバルタイマー</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        @import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@700&display=swap');
+        .timer-font { font-family: 'JetBrains+Mono', monospace; }
+        .transition-all { transition: all 0.3s ease; }
+    </style>
+</head>
+<body class="bg-slate-900 text-white min-h-screen flex items-center justify-center p-4">
+
+    <div class="max-w-md w-full bg-slate-800 rounded-3xl shadow-2xl p-8 border border-slate-700">
+        <!-- ヘッダー -->
+        <div class="text-center mb-8">
+            <h1 class="text-2xl font-bold text-blue-400 mb-2">Interval Timer</h1>
+            <div class="flex justify-center space-x-4 text-sm text-slate-400">
+                <span>Set: <span id="current-set" class="text-white font-bold">1</span> / 10</span>
+                <span>Cycle: <span id="current-cycle" class="text-white font-bold">1</span> / 4</span>
+            </div>
+        </div>
+
+        <!-- タイマー表示 -->
+        <div class="relative flex flex-col items-center justify-center mb-8">
+            <svg class="w-64 h-64 transform -rotate-90">
+                <circle cx="128" cy="128" r="120" stroke="currentColor" stroke-width="8" fill="transparent" class="text-slate-700" />
+                <circle id="progress-ring" cx="128" cy="128" r="120" stroke="currentColor" stroke-width="8" fill="transparent" 
+                    stroke-dasharray="753.98" stroke-dashoffset="0"
+                    class="text-blue-500 transition-all duration-1000" />
+            </svg>
+            <div class="absolute inset-0 flex flex-col items-center justify-center">
+                <span id="phase-label" class="text-lg font-medium text-slate-300 mb-1 tracking-widest uppercase">READY</span>
+                <span id="timer-display" class="timer-font text-6xl font-bold">00:00</span>
+            </div>
+        </div>
+
+        <!-- コントロール -->
+        <div class="grid grid-cols-2 gap-4 mb-6">
+            <button id="start-btn" class="bg-blue-600 hover:bg-blue-500 text-white py-4 rounded-2xl font-bold text-lg shadow-lg active:scale-95 transition-all">
+                START
+            </button>
+            <button id="reset-btn" class="bg-slate-700 hover:bg-slate-600 text-white py-4 rounded-2xl font-bold text-lg shadow-lg active:scale-95 transition-all">
+                RESET
+            </button>
+        </div>
+
+        <!-- 設定サマリー -->
+        <div class="bg-slate-900/50 rounded-xl p-4 text-xs text-slate-400 space-y-1">
+            <p>• フェーズ1: 15秒</p>
+            <p>• フェーズ2: 30秒</p>
+            <p>• 休憩: 30秒 (4回繰り返し)</p>
+            <p>• セット間休憩: 5分 (10セット)</p>
+        </div>
+    </div>
+
+    <script>
+        const timerDisplay = document.getElementById('timer-display');
+        const phaseLabel = document.getElementById('phase-label');
+        const currentSetDisplay = document.getElementById('current-set');
+        const currentCycleDisplay = document.getElementById('current-cycle');
+        const startBtn = document.getElementById('start-btn');
+        const resetBtn = document.getElementById('reset-btn');
+        const progressRing = document.getElementById('progress-ring');
+
+        // 設定
+        const TOTAL_SETS = 10;
+        const CYCLES_PER_SET = 4;
+        const PHASE_1_TIME = 15;
+        const PHASE_2_TIME = 30;
+        const REST_TIME = 30;
+        const LONG_REST_TIME = 300; // 5分
+
+        let timer = null;
+        let timeLeft = 0;
+        let totalPhaseTime = 0;
+        let isRunning = false;
+        
+        let currentSet = 1;
+        let currentCycle = 1;
+        let phaseIndex = 0; // 0: P1, 1: P2, 2: Rest, 3: Long Rest
+
+        const PHASES = [
+            { name: 'Phase 1', duration: PHASE_1_TIME, color: 'text-blue-500' },
+            { name: 'Phase 2', duration: PHASE_2_TIME, color: 'text-emerald-500' },
+            { name: 'Rest', duration: REST_TIME, color: 'text-yellow-500' }
+        ];
+
+        function updateDisplay() {
+            const mins = Math.floor(timeLeft / 60);
+            const secs = timeLeft % 60;
+            timerDisplay.innerText = `${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
+            
+            // プログレスリングの更新
+            const offset = 753.98 - (timeLeft / totalPhaseTime) * 753.98;
+            progressRing.style.strokeDashoffset = isNaN(offset) ? 0 : offset;
+        }
+
+        function speak(text) {
+            const uttr = new SpeechSynthesisUtterance(text);
+            uttr.lang = 'en-US';
+            window.speechSynthesis.speak(uttr);
+        }
+
+        function nextPhase() {
+            if (phaseIndex === 0) { // P1終了 -> P2へ
+                phaseIndex = 1;
+                startPhase(PHASES[1]);
+            } else if (phaseIndex === 1) { // P2終了 -> 休憩へ
+                phaseIndex = 2;
+                startPhase(PHASES[2]);
+            } else if (phaseIndex === 2) { // 休憩終了
+                if (currentCycle < CYCLES_PER_SET) {
+                    currentCycle++;
+                    phaseIndex = 0;
+                    startPhase(PHASES[0]);
+                } else {
+                    // セット終了
+                    if (currentSet < TOTAL_SETS) {
+                        phaseIndex = 3; // セット間休憩
+                        startPhase({ name: 'Long Rest', duration: LONG_REST_TIME, color: 'text-purple-500' });
+                    } else {
+                        // 全行程終了
+                        finish();
+                    }
+                }
+            } else if (phaseIndex === 3) { // セット間休憩終了
+                currentSet++;
+                currentCycle = 1;
+                phaseIndex = 0;
+                startPhase(PHASES[0]);
+            }
+
+            currentSetDisplay.innerText = currentSet;
+            currentCycleDisplay.innerText = currentCycle;
+        }
+
+        function startPhase(phase) {
+            timeLeft = phase.duration;
+            totalPhaseTime = phase.duration;
+            phaseLabel.innerText = phase.name;
+            
+            // 色の変更
+            progressRing.className = `transition-all duration-1000 ${phase.color}`;
+            
+            speak(phase.name);
+            updateDisplay();
+        }
+
+        function finish() {
+            clearInterval(timer);
+            isRunning = false;
+            phaseLabel.innerText = "COMPLETE!";
+            startBtn.innerText = "START";
+            speak("All sets completed. Great job!");
+        }
+
+        function tick() {
+            if (timeLeft > 0) {
+                timeLeft--;
+                updateDisplay();
+                if (timeLeft <= 3 && timeLeft > 0) {
+                    // カウントダウン音の代わり
+                }
+            } else {
+                nextPhase();
+            }
+        }
+
+        startBtn.addEventListener('click', () => {
+            if (isRunning) {
+                clearInterval(timer);
+                startBtn.innerText = "RESUME";
+                startBtn.classList.replace('bg-red-600', 'bg-blue-600');
+            } else {
+                if (timeLeft === 0 && phaseLabel.innerText === "READY") {
+                    startPhase(PHASES[0]);
+                }
+                timer = setInterval(tick, 1000);
+                startBtn.innerText = "PAUSE";
+                startBtn.classList.replace('bg-blue-600', 'bg-red-600');
+            }
+            isRunning = !isRunning;
+        });
+
+        resetBtn.addEventListener('click', () => {
+            clearInterval(timer);
+            isRunning = false;
+            currentSet = 1;
+            currentCycle = 1;
+            phaseIndex = 0;
+            timeLeft = 0;
+            totalPhaseTime = 0;
+            
+            phaseLabel.innerText = "READY";
+            timerDisplay.innerText = "00:00";
+            currentSetDisplay.innerText = "1";
+            currentCycleDisplay.innerText = "1";
+            startBtn.innerText = "START";
+            startBtn.classList.replace('bg-red-600', 'bg-blue-600');
+            progressRing.style.strokeDashoffset = 0;
+            progressRing.className = "text-blue-500 transition-all duration-1000";
+        });
+
+    </script>
+</body>
+</html>
